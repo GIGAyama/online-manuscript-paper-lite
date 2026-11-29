@@ -8,7 +8,7 @@
  * ブラウザは環境にあるものを使う。PLAYWRIGHT_CHROMIUM で場所を指定できる。
  */
 import { readFileSync, writeFileSync, cpSync, mkdtempSync, rmSync, existsSync, readdirSync } from 'node:fs';
-import { join, dirname } from 'node:path';
+import { join, dirname, relative, sep } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
@@ -42,8 +42,15 @@ const findChromium = () => {
   if (process.env.PLAYWRIGHT_CHROMIUM) return process.env.PLAYWRIGHT_CHROMIUM;
   const base = process.env.PLAYWRIGHT_BROWSERS_PATH;
   if (base && existsSync(base)) {
-    const dir = readdirSync(base).find((d) => /^chromium-\d+$/.test(d));
-    if (dir) return join(base, dir, 'chrome-linux', 'chrome');
+    // 中のフォルダの名前は版によって違う（いまは chrome-linux64、前は chrome-linux）。
+    // 名前を 1 つに決め打ちしていたので、版が上がってから在りもしない場所を指していた
+    const dirs = readdirSync(base).filter((d) => /^chromium-\d+$/.test(d)).sort().reverse();
+    for (const dir of dirs) {
+      for (const sub of ['chrome-linux64', 'chrome-linux']) {
+        const p = join(base, dir, sub, 'chrome');
+        if (existsSync(p)) return p;
+      }
+    }
   }
   return undefined; // playwright-core の既定に任せる
 };
@@ -98,6 +105,9 @@ const assertPortFree = () => new Promise((resolve, reject) => {
   probe.listen(PORT, '127.0.0.1');
 });
 
+/* 配っていないもの（測る複製に写さない）。ここに無いものは、足せば何もしなくても写る */
+const NOT_SERVED = new Set(['.git', '.github', '.claude', '.agents', 'node_modules', 'docs', 'src', 'tests', 'tools', 'scripts']);
+
 const serveDir = (dir) => spawn(process.execPath, [join(HERE, 'serve.mjs'), dir, String(PORT)], { stdio: 'ignore' });
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -106,9 +116,16 @@ const main = async () => {
   await assertPortFree();
   // sw.js を書き換えて更新の挙動を測るため、リポジトリの複製を配る
   const work = mkdtempSync(join(tmpdir(), 'genko-measure-'));
-  for (const entry of ['index.html', 'offline.html', 'manifest.webmanifest', 'sw.js', 'install-hook.js', 'favicon.png', 'css', 'js', 'vendor', 'icons']) {
-    if (existsSync(join(ROOT, entry))) cpSync(join(ROOT, entry), join(work, entry), { recursive: true });
-  }
+  // 配っているものは丸ごと写し、配らないものだけを外す。写すものを名前で並べていたときは、
+  // あとから足した fonts.css・fonts/・web/giga-app-links.js が抜けて、測るたびに 404 が
+  // 40 件出て落ちていた（本番では読めているのに、測る側だけが壊れて見える）
+  cpSync(ROOT, work, {
+    recursive: true,
+    filter: (src) => {
+      const top = relative(ROOT, src).split(sep)[0];
+      return !top || !NOT_SERVED.has(top);
+    },
+  });
   const server = serveDir(work);
   await wait(600);
 
