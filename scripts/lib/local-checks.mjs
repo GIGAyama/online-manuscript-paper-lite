@@ -118,8 +118,11 @@ export const gigaV5Checks = [
     run: (ctx) => {
       const users = ctx.files.filter((f) => /\.(js|jsx|mjs|html)$/.test(f) && !/^(vendor|node_modules|js)\//.test(f)
         && /getContext\(\s*['"]2d['"]/.test(stripComments(ctx.read(f) || '')));
-      // 実測ツールの 1px キャンバス（色を読むだけ）は表示に関係しないので除く
-      const drawing = users.filter((f) => !/^tools\/measure\//.test(f));
+      // 実測ツールの 1px キャンバス（色を読むだけ）は表示に関係しないので除く。
+      // 画面の中の実測は、艦隊で共通の scanPage（.claude/・.agents/ の giga-measure）に移った。
+      // エージェントの置き場はアプリとして配信されないので、画面に描く Canvas ではない
+      // （ここを tools/measure/ だけにしていたため、配られた日から main のゲートが落ちていた）
+      const drawing = users.filter((f) => !/^(tools\/measure|\.claude|\.agents)\//.test(f));
       if (!drawing.length) return { skip: true, detail: '描画に使う Canvas は無い' };
       const bad = drawing.filter((f) => !/devicePixelRatio/.test(ctx.read(f) || ''));
       return bad.length ? ng(bad.join(', ')) : ok();

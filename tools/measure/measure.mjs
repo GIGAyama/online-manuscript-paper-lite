@@ -14,10 +14,19 @@ import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:net';
 import { createRequire } from 'node:module';
+/* 画面の中の実測（コントラスト・タップ領域・横スクロール）は、艦隊で共通の scanPage に任せる。
+ * 以前はここに scan.js を置いていた。測るものは同じなのに、リポジトリごとに手書きした道具が
+ * 細かいところで別の答えを出していた（よそでは色をアルファで 2 度割り、半透明の地を明るく読んで
+ * いた）。正本は 1 本にして、ここでは結果をこれまでの報告の形に写すだけにする。
+ * ⚠️ 正本の写しなので、ここからは直さない。直すときはポータルの standards/ を直して配る。 */
+import { scanPage } from '../../.claude/skills/giga-measure/scripts/inpage.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, '..', '..');
-const SCAN = readFileSync(join(HERE, 'scan.js'), 'utf8');
+/* タップ領域の下限。quality.config.json に measure.tapMinPx があればそれに従う
+ * （共通の道具 measure-ui.mjs と同じ読み方。2 つの道具で基準がずれないように）。無ければ 44px のまま */
+const tapMinFromConfig = Number(JSON.parse(readFileSync(join(ROOT, 'quality.config.json'), 'utf8')).measure?.tapMinPx);
+const TAP_MIN_PX = tapMinFromConfig > 0 ? tapMinFromConfig : 44;
 const PORT = Number(process.env.MEASURE_PORT || 8181);
 const BASE = `http://127.0.0.1:${PORT}/`;
 
@@ -136,16 +145,33 @@ const main = async () => {
       await page.waitForTimeout(900);
       await screen.act(page);
       // CSP が効いているので addScriptTag（DOM に <script> を挿す）は弾かれる。
-      // 検査そのものは CDP 経由で流し込む。
-      await page.evaluate(SCAN);
-      const [contrast, placeholders, taps, overflow, rendered] = await Promise.all([
-        page.evaluate(() => window.__gigaScan.contrast()),
-        page.evaluate(() => window.__gigaScan.placeholders()),
-        page.evaluate(() => window.__gigaScan.tapTargets()),
-        page.evaluate(() => window.__gigaScan.overflowX()),
-        page.evaluate(() => document.querySelectorAll('#root *').length),
-      ]);
-      report.screens.push({ viewport: vp.name, screen: screen.name, rendered, contrast, placeholders, taps, overflow });
+      // 検査そのものは CDP 経由で流し込む（page.evaluate に関数を渡すと、そうなる）。
+      const scan = await page.evaluate(scanPage, { tapMinPx: TAP_MIN_PX });
+      const rendered = await page.evaluate(() => document.querySelectorAll('#root *').length);
+      /* scanPage はプレースホルダも文字として測り、同じ contrast に入れて返す。この道具は
+         「案内文」を別の欄で報告してきたので、いま見えているプレースホルダの文言で分けなおす */
+      const shownPlaceholders = new Set(await page.evaluate(() => [...document.querySelectorAll('input[placeholder], textarea[placeholder]')]
+        .filter((el) => el.matches(':placeholder-shown'))
+        .map((el) => el.getAttribute('placeholder').replace(/\s+/g, ' ').trim().slice(0, 40))));
+      const isPlaceholder = (c) => /^(input|textarea)(?![\w-])/.test(c.selector.split(' > ').pop()) && shownPlaceholders.has(c.text);
+      const toRow = (c) => ({
+        text: c.text, path: c.selector, color: c.color, bg: c.background,
+        fontSize: c.fontSizePx, bold: c.bold, large: c.required === 3, ratio: c.ratio, need: c.required,
+      });
+      report.screens.push({
+        viewport: vp.name, screen: screen.name, rendered,
+        contrast: scan.contrast.filter((c) => !isPlaceholder(c)).map(toRow),
+        placeholders: scan.contrast.filter(isPlaceholder).map(toRow),
+        taps: scan.taps.map((t) => ({ path: t.selector, label: t.label, w: t.width, h: t.height })),
+        overflow: {
+          scrollWidth: scan.overflow.scrollWidth,
+          clientWidth: scan.overflow.clientWidth,
+          offenders: scan.overflow.offenders.map((o) => ({ path: o.selector, right: o.right })),
+        },
+        // 何も見ていないのに 0 件、を見分けるための数。地が絵の文字は色の比で判定できず、ここに数える
+        checked: scan.checked,
+        imageBackgrounds: scan.skipped.imageBackgrounds,
+      });
       await ctx.close();
     }
   }
@@ -177,9 +203,21 @@ const main = async () => {
       await c.put('/other-app-marker', new Response('別アプリの控え'));
     });
 
-    // (4) 版を上げる → 3秒放置して waiting のままか（押すまで切り替わらない）
+    /* (4) 版を上げる → 3秒放置して waiting のままか（押すまで切り替わらない）
+     *
+     * ⚠️ 版の文字列を決め打ちしない。以前は 'v2' を 'v3' に置きかえていたが、版を
+     *    build-sw.mjs が中身から決めるようになって（'v1e5b5a99' など）から一度も当たらず、
+     *    sw.js が変わらないので更新そのものが起きていなかった。「押すまで切り替わらない」を
+     *    確かめたつもりで、何も確かめていなかった。いま入っている版を読み、それを変える。
+     *    読めなければ、検査が空振りしているので止める。 */
     const swPath = join(work, 'sw.js');
-    writeFileSync(swPath, readFileSync(swPath, 'utf8').replace("const APP_VERSION = 'v2';", "const APP_VERSION = 'v3';"));
+    const swSrc = readFileSync(swPath, 'utf8');
+    const VERSION_RE = /const APP_VERSION = '([^']*)'/;
+    const oldVersion = (swSrc.match(VERSION_RE) || [])[1];
+    if (!oldVersion) throw new Error('sw.js に APP_VERSION が見つからない。版を上げる検査が空振りする');
+    const newVersion = `${oldVersion}-next`;
+    writeFileSync(swPath, swSrc.replace(VERSION_RE, `const APP_VERSION = '${newVersion}'`));
+    report.pwa.versionBump = `${oldVersion} → ${newVersion}`;
     await page.reload({ waitUntil: 'load' });
     await page.waitForTimeout(1200);
     await page.evaluate(async () => { const r = await navigator.serviceWorker.getRegistration(); if (r) await r.update(); });
@@ -206,7 +244,10 @@ const main = async () => {
     }
     report.pwa.cachesAfterApply = await page.evaluate(() => caches.keys());
     report.pwa.otherAppCacheSurvived = report.pwa.cachesAfterApply.includes('other-app-static-v1');
-    report.pwa.oldCacheRemoved = !report.pwa.cachesAfterApply.some((k) => k.includes('genko-lite-static-v2'));
+    /* 古い版の控えが「あった」うえで「消えた」ときだけ ✅ にする。以前は名前を 'v2' と決め打ちして
+       いて、そもそも無い控えを探していたので、何が起きても ✅ になっていた */
+    const oldCache = `genko-lite-static-${oldVersion}`;
+    report.pwa.oldCacheRemoved = report.pwa.cachesBeforeApply.includes(oldCache) && !report.pwa.cachesAfterApply.includes(oldCache);
 
     /* (6) 圏外で起動するか
      *
@@ -266,9 +307,11 @@ const main = async () => {
   for (const c of contrast) console.log(`   ${c.ratio} (要 ${c.need}) ${c.color} on ${c.bg} 「${c.text}」`);
   console.log(`案内文（プレースホルダ）: ${placeholders.length} 件`);
   for (const c of placeholders) console.log(`   ${c.ratio} (要 ${c.need}) ${c.color} on ${c.bg} 「${c.text}」`);
-  console.log(`タップ44px未満       : ${taps.length} 件`);
+  console.log(`タップ${TAP_MIN_PX}px未満       : ${taps.length} 件`);
   for (const t of taps) console.log(`   ${t.w}x${t.h} 「${t.label}」 ${t.path.split(' > ').pop()}`);
   console.log(`横スクロール発生     : ${overflow.length} 件`);
+  const imageBackgrounds = report.screens.reduce((n, s) => n + s.imageBackgrounds, 0);
+  if (imageBackgrounds) console.log(`（地が絵の文字 ${imageBackgrounds} か所は、色の比では判定していない。画面写真で見ること）`);
   console.log(`JS エラー            : ${report.pageErrors.length} 件`);
   for (const e of report.pageErrors) console.log(`   ${e}`);
   console.log(`コンソールエラー     : ${report.consoleErrors.length} 件`);
@@ -282,6 +325,7 @@ const main = async () => {
   const yn = (v) => (v ? '✅' : '❌');
   console.log(`初回訪問の画面遷移       : ${report.pwa.firstVisitNavigations} 回 ${report.pwa.firstVisitNavigations === 1 ? '✅' : '❌ 勝手にリロードしている'}`);
   console.log(`Service Worker の登録    : ${yn(report.pwa.registered)}`);
+  console.log(`版を上げて更新を起こした : ${report.pwa.versionBump}`);
   console.log(`3秒放置で waiting のまま : ${yn(report.pwa.waitingAfter3s)}（押すまで切り替わらない）`);
   console.log(`更新の案内が出た         : ${yn(report.pwa.updateBannerVisible)}`);
   console.log(`押したら古い版が消えた   : ${yn(report.pwa.oldCacheRemoved)}`);
