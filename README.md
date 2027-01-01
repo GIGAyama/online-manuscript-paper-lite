@@ -199,7 +199,7 @@ GIGAスクール構想下の教育現場のために設計された、ブラウ�
 | `tools/make-icons.mjs` | アイコン画像（`icons/` `favicon.png`）の生成。`sharp` が要る |
 | `tools/measure/` | 実ブラウザでの計測。`playwright-core` が要る |
 | `scripts/check-project.mjs` `scripts/lib/` | 品質ゲート（`npm run check`） |
-| `tests/` | 組版ロジックのテストと、品質ゲート自体の自己テスト |
+| `tests/` | 組版ロジックのテスト、品質ゲート自体の自己テスト、圏外で起動するかのテスト |
 | `quality.config.json` | 品質ゲートのしきい値（初回JSの上限・画像の上限・版番号など） |
 | `index.html` `sw.js` `install-hook.js` `offline.html` `manifest.webmanifest` | そのまま配られる |
 
@@ -216,7 +216,7 @@ GIGAスクール構想下の教育現場のために設計された、ブラウ�
 npm ci
 npm run build      # 生成物を作り直す
 npm run check      # 品質ゲート（CI と同じもの）
-npm test           # 組版ロジックと、ゲート自体の自己テスト
+npm test           # 組版ロジック・ゲート自体の自己テスト・圏外で起動するか
 ```
 
 アイコンを作り直すとき（`sharp` が要る）:
@@ -276,6 +276,8 @@ React・Babel・Tailwind・SweetAlert2・アイコンフォントを読み、
   同じ理由で `localStorage.clear()` も使いません。
 * Service Worker は画面遷移を network-first、その他の同一オリジンの静的ファイルを cache-first で扱います。
   **200 以外の応答はキャッシュしません**（フィルタリングのブロック画面を控えにしてしまわないため）。
+  開いたページの控えは、そのページ自身の名前で入れます（どのページも `index.html` の名前で入れると、
+  利用規約を見ただけで、次に圏外で開いたときに原稿用紙が出なくなるため）。
 
 ---
 
