@@ -13,7 +13,7 @@
  * （手で上げる運用は 2026-08-21 に全リポジトリで同時に漏れる事故を起こした）
  */
 const CACHE_PREFIX = 'genko-lite-';
-const APP_VERSION = 'v92be564f'; /* __APP_VERSION__ */
+const APP_VERSION = 'vbcf084c0'; /* __APP_VERSION__ */
 const CACHE_STATIC = CACHE_PREFIX + 'static-' + APP_VERSION;
 const CACHE_RUNTIME = CACHE_PREFIX + 'runtime-' + APP_VERSION;
 
@@ -27,10 +27,12 @@ const PRECACHE_URLS = [
   './',
   './index.html',
   // 利用規約・プライバシーの行き先を出す部品。並べておかないと、圏外で開いた
-  // ときだけリンクが 1 本も出ない（行き先そのものは開けなくても、どこにあるかは
-  // 見えているほうがいい）。
+  // ときだけリンクが 1 本も出ない。行き先の privacy.html と terms.html も
+  // 先読みしてあるので、圏外でも読める。
   './web/giga-app-links.js',
   './offline.html',
+  './privacy.html',
+  './terms.html',
   './manifest.webmanifest',
   './install-hook.js',
   './css/style.css',
@@ -46,6 +48,18 @@ const PRECACHE_URLS = [
   './icons/maskable-512.png',
   './icons/apple-touch-icon.png',
 ];
+
+// 開いたページの控えを、何の名前で入れるか。PRECACHE_URLS に無いページは null（控えない）。
+// ⚠️ どのページも './index.html' の名前で入れないこと。以前はそうしていて、
+//    プライバシーポリシーや利用規約を1回見るだけで、原稿用紙の控えが
+//    そのページに入れかわり、次に圏外で開くと原稿用紙が出なかった。
+//    tests/offline-start.test.mjs が見張っている。
+const HOME_PATH = new URL('./', self.location.href).pathname;
+function pageKeyOf(url) {
+  if (!url.pathname.startsWith(HOME_PATH)) return null;
+  const key = './' + (url.pathname.slice(HOME_PATH.length) || 'index.html');
+  return PRECACHE_URLS.includes(key) ? key : null;
+}
 
 self.addEventListener('install', (event) => {
   event.waitUntil((async () => {
@@ -81,19 +95,21 @@ self.addEventListener('fetch', (event) => {
 
   // 画面遷移は network-first。更新をすぐ届け、圏外なら手元の控えを出す。
   if (request.mode === 'navigate') {
+    const pageKey = pageKeyOf(url);
     event.respondWith((async () => {
       try {
         const response = await fetch(request);
         // ⚠️ 200 以外を控えにしない。学校のフィルタリングが返すブロック画面や
         //    404 をそのまま控えにすると、以後オフラインのたびにそれが出る。
-        if (response && response.ok && response.type === 'basic') {
+        if (pageKey && response && response.ok && response.type === 'basic') {
           const copy = response.clone();
           // respondWith が終わると clone の中身が捨てられることがあるので待たせる
-          event.waitUntil(caches.open(CACHE_STATIC).then((cache) => cache.put('./index.html', copy)));
+          event.waitUntil(caches.open(CACHE_STATIC).then((cache) => cache.put(pageKey, copy)));
         }
         return response;
       } catch (err) {
-        return (await caches.match('./index.html'))
+        return (pageKey && (await caches.match(pageKey)))
+          || (await caches.match('./index.html'))
           || (await caches.match('./offline.html'))
           || Response.error();
       }
