@@ -59,8 +59,13 @@ export const projectQualityChecks = [
     run: (ctx) => {
       const files = ctx.files.filter((f) => f.startsWith('.github/workflows/'));
       if (!files.length) return ng('ワークフローが無い');
-      const src = files.map((f) => ctx.read(f)).join('\n');
-      return /pull_request/.test(src) ? ok() : ng('push だけで pull_request が無い。PR の時点で落ちていることに気づけない');
+      /* 検査を走らせるワークフローだけを見る。PR で動くものはほかにもある（rebuild-generated.yml）。
+       * そちらの pull_request まで数えると、検査のほうから外れたときに気づけない */
+      const ci = files.map((f) => ctx.read(f) || '').filter((src) => /npm run check\b/.test(src));
+      if (!ci.length) return ng('npm run check を走らせるワークフローが無い');
+      return ci.some((src) => /^\s*pull_request\s*:/m.test(src))
+        ? ok()
+        : ng('push だけで pull_request が無い。PR の時点で落ちていることに気づけない');
     },
   },
   {
