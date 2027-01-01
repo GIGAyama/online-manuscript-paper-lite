@@ -5,6 +5,9 @@ on:
   push:
     branches: [main]
   pull_request:
+  # rebuild-generated.yml が、作り直したファイルを PR に足したあとに起こす。
+  # GITHUB_TOKEN で push した回は、上の pull_request ではひとりでに走らないため
+  workflow_dispatch:
 
 jobs:
   check:

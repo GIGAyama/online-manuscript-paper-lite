@@ -199,9 +199,9 @@ GIGAスクール構想下の教育現場のために設計された、ブラウ�
 | `tools/make-icons.mjs` | アイコン画像（`icons/` `favicon.png`）の生成。`sharp` が要る |
 | `tools/measure/` | 実ブラウザでの計測。`playwright-core` が要る |
 | `scripts/check-project.mjs` `scripts/lib/` | 品質ゲート（`npm run check`） |
-| `tests/` | 組版ロジックのテスト、品質ゲート自体の自己テスト、圏外で起動するかのテスト |
-| `quality.config.json` | 品質ゲートのしきい値（初回JSの上限・画像の上限・版番号など） |
-| `index.html` `sw.js` `install-hook.js` `offline.html` `manifest.webmanifest` | そのまま配られる |
+| `tests/` | 組版ロジックのテスト、品質ゲート自体の自己テスト、圏外で起動するかのテスト、自動の作り直しが CI とずれていないかのテスト |
+| `quality.config.json` | 品質ゲートのしきい値（初回JSの上限・画像の上限など） |
+| `index.html` `sw.js` `install-hook.js` `offline.html` `manifest.webmanifest` | そのまま配られる（`sw.js` の版の 1 行だけは、ビルドが書く） |
 
 **生成物（手で編集しない）**
 
@@ -210,7 +210,12 @@ GIGAスクール構想下の教育現場のために設計された、ブラウ�
 
 > **原本を直したら、必ず `npm run build` を走らせてから push すること。**
 > GitHub Pages はリポジトリの中身をそのまま配るので、生成物もコミットしてある。
-> ビルドし忘れた PR は CI（`git diff --exit-code -- js css vendor`）で落ちる。
+> ビルドし忘れた PR は CI（`git diff --exit-code -- js css vendor sw.js`）で落ちる。
+
+部品の自動更新（Dependabot）の PR だけは、GitHub が自分で作り直す。Dependabot が直すのは
+`package.json` と `package-lock.json` だけなので、配るファイルに入っている部品が上がると、
+そのままでは上の検査で落ちる。そこで、作り直した結果を同じ PR に足して、もう一度 CI を走らせる
+（`.github/workflows/rebuild-generated.yml`）。
 
 ```bash
 npm ci
@@ -231,8 +236,8 @@ npm i --no-save sharp && npm run icons
 npm i --no-save playwright-core && npm run measure
 ```
 
-Service Worker を更新したときは、`sw.js` の `APP_VERSION` と
-`quality.config.json` の `appVersion` を**両方**上げること（食い違うと品質ゲートが落ちる）。
+`sw.js` の版（`APP_VERSION`）は、手で上げない。`npm run build` が、先に読みこんでおくファイルの
+中身から決めて書きこむ。合っていないと `npm run check` が落ちる。
 
 ---
 

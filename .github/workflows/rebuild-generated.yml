@@ -1,0 +1,139 @@
+# 部品の自動更新（Dependabot）の PR で、配るファイルを作り直して足す。
+#
+# ── なぜ要るのか ──────────────────────────────────────────
+#
+# このアプリは、npm run build が作る js/ css/ vendor/ と sw.js をコミットしていて、
+# GitHub Pages がそのまま配っている。Dependabot が上げるのは package.json と
+# package-lock.json だけなので、上げた部品が配るファイルに入っていると、CI の
+# 「生成物が原本と一致しているか」で必ず落ちる。#76（2026-12）と #81（2027-01）が
+# これで止まり、どちらも人が作り直した。
+#
+# ── 何をするか ────────────────────────────────────────────
+#
+#   1. build  … PR の中身でビルドし、コミットしてあるものとの差分だけを取り出す
+#   2. commit … 差分があれば PR に足し、足したあとの中身で CI を走らせる
+#
+# 差分が無いとき（画面に入らない部品だけが上がったとき）は、何も足さない。
+#
+# ⚠️ 2 つのジョブを 1 つにまとめないこと。build は npm の部品のコードを動かす。
+#    同じジョブに書きこめるトークンを持たせると、乗っ取られた版のインストール
+#    スクリプトが、このリポジトリに書けてしまう。commit では npm もビルドも動かさない。
+#
+# ⚠️ コミットの題の [dependabot skip] を消さないこと。Dependabot は、ほかのコミットが
+#    乗った PR を main に追いつかせるのをやめる（GitHub の決まり）。この印があれば続ける。
+#    追いつくときに足したコミットは消えるが、そのたびにこのワークフローが作り直す。
+#
+# ⚠️ ここで使う GITHUB_TOKEN で push しても、CI はひとりでに走らない（GitHub の決まり）。
+#    だから最後に自分で起こしている。ci.yml の workflow_dispatch を消さないこと。
+name: 部品の自動更新に合わせて、配るファイルを作り直す
+
+on:
+  pull_request:
+    paths:
+      - package.json
+      - package-lock.json
+
+permissions:
+  contents: read
+
+env:
+  # ci.yml の「生成物が原本と一致しているか」と同じ並びにする（tests/rebuild-generated.test.mjs が見ている）
+  GENERATED: js css vendor sw.js
+
+jobs:
+  build:
+    name: 作り直して、差分を取り出す
+    # 人の PR では動かさない。ビルドのし忘れは、いままでどおり CI が知らせる
+    if: >-
+      github.event.pull_request.user.login == 'dependabot[bot]'
+      && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      changed: ${{ steps.diff.outputs.changed }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # PR の枝そのもの。何も書かないと main と合わせた中身になり、
+          # main が先に進んでいるとき、この枝には無い直しまで差分に混ざる
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npm run build
+      - name: コミットしてあるものとの差分を取り出す
+        id: diff
+        run: |
+          git add -A -- $GENERATED
+          if git diff --cached --quiet; then
+            echo "作り直しても同じなので、何も足さない"
+            exit 0
+          fi
+          git diff --cached --stat
+          git diff --cached --binary > "$RUNNER_TEMP/generated.patch"
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v7
+        if: steps.diff.outputs.changed == 'true'
+        with:
+          name: generated-patch
+          path: ${{ runner.temp }}/generated.patch
+          retention-days: 1
+
+  commit:
+    name: 差分を PR に足して、CI を走らせる
+    needs: build
+    if: needs.build.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write          # PR の枝に足す
+      actions: write           # CI を起こす。許可を待つだけの回を片づける
+    env:
+      # 枝の名前は run の中に式で書かず、環境変数で渡す（名前の中の記号をシェルに読ませない）
+      BRANCH: ${{ github.event.pull_request.head.ref }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: generated-patch
+          path: ${{ runner.temp }}/generated
+      - name: PR の枝に足す
+        run: |
+          # 受けとった差分のうち、配るファイルの分だけを当てる
+          only=()
+          for p in $GENERATED; do only+=("--include=$p" "--include=$p/*"); done
+          git apply --index --whitespace=nowarn "${only[@]}" "$RUNNER_TEMP/generated/generated.patch"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit \
+            -m 'chore: 部品の更新に合わせて、配るファイルを作り直す [dependabot skip]' \
+            -m '.github/workflows/rebuild-generated.yml が、ビルドし直した結果を足した。'
+          # 作り直しているあいだに枝が進んでいたら、ここで断られて止まる。
+          # 進んだあとの枝には、そちらの回が作り直したものを足す
+          git push origin "HEAD:refs/heads/$BRANCH"
+      - name: 足したあとの中身で CI を走らせる
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for i in 1 2 3; do
+            gh workflow run ci.yml --repo "$GITHUB_REPOSITORY" --ref "$BRANCH" && exit 0
+            sleep 10
+          done
+          echo "::error::CI を起こせなかった。Actions の CI で Run workflow を押し、枝に $BRANCH を選ぶ"
+          exit 1
+      - name: 「許可を待つ」で止まった回を片づける
+        env:
+          GH_TOKEN: ${{ github.token }}
+        # 上の push でも pull_request の回は作られるが、人が許可するまで何も動かない（GitHub の決まり）。
+        # 同じ CI はもう起こしてあるので要らない。残すと、PR の画面に許可を求めるボタンが出つづける
+        run: |
+          sleep 20   # push の数秒あとに作られる（2027-01-02 のためしでは 4 秒あと）
+          runs="repos/$GITHUB_REPOSITORY/actions/runs"
+          for id in $(gh api "$runs?head_sha=$(git rev-parse HEAD)&status=action_required" --jq '.workflow_runs[].id'); do
+            gh api -X DELETE "$runs/$id"
+            echo "片づけた: $id"
+          done

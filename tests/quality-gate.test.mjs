@@ -44,6 +44,11 @@ const breakages = [
     overrides: { patched: { '.github/workflows/ci.yml': 'on:\n  push:\n    branches: [main]\n' } },
   },
   {
+    id: 'CI_ON_PULL_REQUEST',
+    how: 'CI から pull_request の 1 行だけを消す（説明のコメントと、ほかのワークフローには残っている）',
+    overrides: { patched: { '.github/workflows/ci.yml': read('.github/workflows/ci.yml').replace(/^ +pull_request:\n/m, '') } },
+  },
+  {
     id: 'SECRET_FILES',
     how: '.env をコミットしたことにする',
     overrides: { patched: { '.env': 'TOKEN=x\n' } },
